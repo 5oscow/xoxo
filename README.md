@@ -1,6 +1,6 @@
 # xoxo
 
-noughts and crosses against a bot, in your terminal. you only keep your last few marks, so it can never end in a draw.
+noughts and crosses against a bot, in your terminal. you only keep your last few marks, so it never ends in a draw (unless you want it to).
 
 <img src="demo.gif" width="600" alt="losing a game of xoxo to the bot in the terminal" />
 
@@ -29,7 +29,9 @@ once you have all your marks down, your oldest one fades. it still holds its squ
 | 6×6 | 5 in a row | 8 |
 | 8×8 | 5 in a row | 10 |
 
-your record is kept in `~/.xoxo`. press `x` twice, or run `xoxo reset`, to nuke it.
+want the classic rules? press `d`, or run `xoxo draws`. marks never vanish, and a full board is a draw. `xoxo nodraws` turns it back off.
+
+it remembers your last board and bot in `~/.xoxo`.
 
 ### installation
 
