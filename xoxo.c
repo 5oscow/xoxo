@@ -27,7 +27,8 @@ typedef uint32_t u32;
 
 /* how many in a row wins, and how many marks each side keeps.
    an empty square is always left, so a game can never end in a draw. */
-static const struct { int n, need, keep; } SIZES[] = {{4, 4, 6}, {6, 5, 8}, {8, 5, 10}};
+static const struct { int n, need, keep; } SIZES[] = {{3, 3, 3}, {4, 4, 6}, {6, 5, 8}, {8, 5, 10}};
+#define BOARDS COUNT(SIZES)
 /* ms: longest it may think. deep: moves ahead. sharp: how far it follows forced wins. slip: how often (%) it plays on a whim. */
 static const struct { const char *name; int ms, deep, sharp, slip; } LEVELS[] = {
   {"low", 300, 2, 0, 12}, {"med", 500, 4, 1, 0}, {"mad", 1000, 60, 4, 0}};
@@ -42,7 +43,7 @@ static const char *LOST[] = {
   "free win thx", "bro forgot how to play", "absolute clown behavior", "how the hell did u lose",
   "bro got cooked by C code", "i wasnt even trying", "u good bro?", "embarrassing tbh", "thats rough buddy",
   "who taught u this game", "my grandma beats me. not u", "npc behavior", "ur actually so bad lmao", "lmaooooo",
-  "not even close", "too easy", "go back to 3x3", "u blinked didnt u", "that move was straight ass",
+  "not even close", "too easy", "go back to snakes and ladders", "u blinked didnt u", "that move was straight ass",
   "bro threw so hard", "pack it up", "its giving loser", "who hurt ur strategy", "another L for the pile",
   "u play like my wifi", "tragic", "holy hell that was bad", "brain.exe stopped", "did ur cat play that",
   "i saw that 6 moves ago", "yikes", "big yikes", "nt. not really tho", "lowkey painful", "highkey trash",
@@ -74,11 +75,11 @@ static const char *WON_MAD[] = {"no way. no damn way", "what the hell", "ok ur a
 static const char *HELP =
   "xoxo: you against a bot\n\n"
   "  xoxo              play\n"
-  "  xoxo 8            pick a board: 4, 6 or 8\n"
+  "  xoxo 8            pick a board: 3, 4, 6 or 8\n"
   "  xoxo mad          pick a bot: low, med or mad\n"
   "  xoxo 8 mad        both\n"
   "  xoxo reset        wipe your record\n\n"
-  "you only keep your last few marks. the faded one goes next.\n"
+  "you only keep your last few marks. when the next one lands, the faded one vanishes.\n"
   "arrow keys or the mouse to move, enter to play, ctrl c twice to exit.\n";
 
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
@@ -239,12 +240,12 @@ static int saw;                                                    /* how deep t
 static int choose(const Game *g, int s, int level) {
   u64 all = g->on[0] | g->on[1], now = winners(g, s);
   if (now) return __builtin_ctzll(now);
-  uint8_t list[64]; int n, slip = chance() * 100 < LEVELS[level].slip;
+  uint8_t list[64]; int n, slip = chance() * 100 < LEVELS[level].slip + (N == 3 && level == 1 ? 10 : 0);   /* 3x3 is so small that med would see everything */
   nodes = time_up = saw = 0; sharp = LEVELS[level].sharp; memset(past, 0, sizeof past);
   if (!g->len[s]) {                                                /* open near the middle, a little differently each time */
     double mid = (N - 1) / 2.0; n = 0;
     for (int c = 0; c < AREA; c++) if (!(all & BIT(c)) && fabs(c % N - mid) < 1 && fabs(c / N - mid) < 1) list[n++] = (uint8_t)c;
-    if (!all || level < 2) return list[rnd() % (u64)n];
+    if (n && (!all || level < 2)) return list[rnd() % (u64)n];
   }
   if (slip) { n = options(g, s, -1, list, 6); return list[rnd() % (u64)n]; }
   if ((now = winners(g, !s))) return __builtin_ctzll(now);
@@ -280,6 +281,7 @@ static u64 row_won;
 static double born[64], won_at, asked_at, leaving, roast_at;       /* leaving: until when a second ctrl c exits */
 static const char *roast = "";
 static pthread_t bot;
+static double nudged; static int nudge_old;                        /* when you last tried a taken square, and if it was the faded one */
 static double nuking;                                              /* until when a second x wipes the record */
 static int streak;                                                 /* wins in a row, or losses if negative */
 
@@ -292,7 +294,7 @@ static void load(int settings) {                                   /* settings: 
   int v[4]; FILE *f = fopen(record_path(""), "r"); if (!f) { score[0] = score[1] = 0; return; }
   if (fscanf(f, "you %d bot %d board %d level %d", &v[0], &v[1], &v[2], &v[3]) == 4 && v[0] >= 0 && v[1] >= 0) {
     score[0] = v[0]; score[1] = v[1];
-    for (int i = 0; settings && i < 3; i++) { if (SIZES[i].n == v[2]) size = i; if (v[3] == i) level = i; }
+    if (settings) { for (int i = 0; i < BOARDS; i++) if (SIZES[i].n == v[2]) size = i; if (v[3] >= 0 && v[3] < 3) level = v[3]; }
   }
   fclose(f);
 }
@@ -305,7 +307,7 @@ static void save(void) {                                           /* written be
 static void nuke(void) { score[0] = score[1] = streak = 0; save(); }
 
 typedef struct { double at; float x, y, vx, vy; } Bit;
-static Bit bits[34]; static int n_bits;
+static Bit bits[34]; static int n_bits, wide_board;
 static int cols, rows, board_x, board_y, cell;                     /* cell: 0 while the window is too small to play in */
 
 static void *bot_main(void *id) { uint8_t m[2] = {(uint8_t)choose(&question, 1, level), (uint8_t)(intptr_t)id}; if (write(pipes[1], m, 2)) {} return 0; }
@@ -335,14 +337,16 @@ static void fresh(int same_game) {
   if (turn) ask_bot();
 }
 static void play(int c) {
-  if (over || ((game.on[0] | game.on[1]) & BIT(c))) return;
+  if (over) return;
+  if ((game.on[0] | game.on[1]) & BIT(c)) { if (!turn) { nudged = now_ms(); nudge_old = game.len[0] == KEEP && game.at[0][0] == c; } return; }
+  nudged = 0;
   place(&game, turn, c); born[c] = now_ms();
   if ((row_won = row_of(&game, turn, c))) {
     over = 1; winner = turn; won_at = born[c];
     load(0); score[turn]++; save();                                /* read it again first: another window may have played too */
     streak = turn ? MIN(streak, 0) - 1 : MAX(streak, 0) + 1; new_roast();
     for (n_bits = 0; n_bits < COUNT(bits); n_bits++)
-      bits[n_bits] = (Bit){won_at + 80 + chance() * 250, (float)(board_x + chance() * cell * N), rows * .6f, (float)(chance() - .5) * 34, (float)-(8 + chance() * 16)};
+      bits[n_bits] = (Bit){won_at + 80 + chance() * 250, (float)(board_x + chance() * wide_board), rows * .6f, (float)(chance() - .5) * 34, (float)-(8 + chance() * 16)};
   } else if ((turn = !turn)) ask_bot();
 }
 static void again(void) { first = !first; fresh(1); }              /* take turns going first */
@@ -353,26 +357,33 @@ static void set_level(int n) { level = n; fresh(0); load(0); save(); }
 /* ---------- drawing ----------
    each character is split into a top and bottom half, which makes small square pixels.
    marks are measured as shapes, so their edges come out soft at any size.
-   only the characters that changed are ever sent to the terminal. */
+   only the characters that changed are ever sent to the terminal.
+   the background is never painted: it stays whatever the terminal already has. */
 #define RGB(r, g, b) ((u32)(r) << 16 | (u32)(g) << 8 | (u32)(b))
-#define CORAL RGB(255, 111, 94)
-#define LOSS RGB(214, 24, 38)
-#define INK RGB(22, 21, 25)
-#define WHITE RGB(255, 255, 255)
 #define NONE 0xffffffffu
 #define HALF 0x2580
+#define LOWER 0x2584
 typedef struct { u32 ch, fg, bg; uint8_t bold, text; } Cell;
-typedef struct { int y, x, w, pick; } Zone;                        /* a clickable label. pick: board 0-2, bot 3-5 */
-static Cell *grid, *shown; static u32 *px, RED = CORAL;
-static Zone zones[6]; static int n_zones, rich;
+typedef struct { int y, x, w, pick; } Zone;                        /* a clickable label. pick: a board, or BOARDS + a bot */
+static Cell *grid, *shown; static u32 *px;
+static u32 BASE, FORE, YOU, LOSS;                                  /* the terminal's own background, then colours that show up on it */
+static Zone zones[BOARDS + 3]; static int n_zones, rich;
+/* flat: macos terminal leaves gaps in half blocks, so there each square pixel is two blank characters, and the board is a
+   checkerboard instead of lines. across: characters per pixel sideways. down: pixels per character downwards. seam: line thickness */
+static int flat, across = 1, down = 2, seam = 1;
 static char *buf; static size_t used, room;
 
 static u32 mix(u32 a, u32 b, double t) {
   u32 c = 0; for (int s = 0; s < 24; s += 8) { int x = a >> s & 255, y = b >> s & 255; c |= (u32)(x + (y - x) * t + .5) << s; } return c;
 }
+static void colours(u32 base) {
+  int dark = (base >> 16) * 3 + (base >> 8 & 255) * 6 + (base & 255) < 1280;
+  BASE = base; FORE = dark ? RGB(244, 243, 246) : RGB(22, 21, 25); YOU = dark ? RGB(255, 111, 94) : RGB(224, 72, 54); LOSS = dark ? RGB(255, 56, 66) : RGB(214, 24, 38);
+}
 static void emit(const char *s, size_t n) { if (used + n > room) { room = (used + n) * 2; if (!(buf = realloc(buf, room))) abort(); } memcpy(buf + used, s, n); used += n; }
 static void flush(void) { for (size_t i = 0; i < used;) { ssize_t n = write(1, buf + i, used - i); if (n > 0) i += (size_t)n; else if (errno != EINTR && errno != EAGAIN) break; } used = 0; }
 static void send_colour(int kind, u32 c) {
+  if (c == BASE) { emit(kind == 48 ? ";49" : ";39", 3); return; }
   char t[32]; int r = c >> 16, g = c >> 8 & 255, b = c & 255;
   if (rich) { emit(t, (size_t)snprintf(t, sizeof t, ";%d;2;%d;%d;%d", kind, r, g, b)); return; }
   static const int STEP[] = {0, 95, 135, 175, 215, 255};           /* older terminals: the closest of their 256 colours */
@@ -407,43 +418,56 @@ static int covers(int side, double x, double y, double k, double p, double grow)
   return to_line(x, y, -r, -r, one - r, one - r) < thick || (two > 0 && to_line(x, y, r, -r, r - two, two - r) < thick);
 }
 static void stamp(u32 *at, int wide, int side, int k, double p, double alpha, double grow) {
-  int tiny = k < 6 || (!side && k < 9 && grow < 1.2), gap = k < 6 ? 0 : 1, e = k - 1;   /* too small for smooth edges: placed pixel by pixel */
-  for (int y = 0; y < k; y++) for (int x = 0; x < k; x++) {
-    double a = 0;
+  int tiny = flat ? k == 5 : k < 6 || (!side && k < 9 && grow < 1.2), gap = k < 6 && !flat ? 0 : 1, e = k - 1 - (flat ? 2 : 0);   /* too small for smooth edges: placed pixel by pixel */
+  for (int y = 0; y < k; y++) for (int i = 0; i < k * across; i++) {
+    double a = 0; int x = i / across;
     if (tiny) {
-      int ends = (!x || x == e) + (!y || y == e);
-      a = (side ? ends == 1 || (ends == 2 && k == 3) : x >= gap && x < k - gap && (x == y || x + y == e)) && p * k * k > y * k + x;
-    } else { for (int i = 0; i < 16; i++) a += covers(side, x + (i % 4 + .5) / 4, y + (i / 4 + .5) / 4, k, p, grow); a /= 16; }
-    if (a > 0) at[y * wide + x] = mix(at[y * wide + x], side ? WHITE : INK, a * alpha);
+      int u = flat ? x - 1 : x, v = flat ? y - 1 : y, ends = (!u || u == e) + (!v || v == e);
+      if (flat) a = u >= 0 && v >= 0 && u <= e && v <= e && (side ? ends : u == v || u + v == e);
+      else a = side ? ends == 1 || (ends == 2 && k == 3) : x >= gap && x < k - gap && (x == y || x + y == e);
+      if (p * k * k <= y * k + x) a = 0;
+    } else { for (int j = 0; j < 16; j++) a += covers(side, (i + (j % 4 + .5) / 4) / across, y + (j / 4 + .5) / 4, k, p, grow); a /= 16; }
+    if (a > 0) at[y * wide + i] = mix(at[y * wide + i], side ? FORE : YOU, a * alpha);
   }
 }
 static void show_pixels(int y0, int x0, int wide, int high) {
-  for (int y = 0; y < high; y++) for (int x = 0; x < wide; x++) { Cell *c = &grid[(y0 + y) * cols + x0 + x]; c->ch = HALF; c->fg = px[y * 2 * wide + x]; c->bg = px[(y * 2 + 1) * wide + x]; }
+  for (int y = 0; y < high; y++) for (int x = 0; x < wide; x++) { Cell *c = &grid[(y0 + y) * cols + x0 + x]; c->ch = flat ? ' ' : HALF; c->fg = px[y * down * wide + x]; c->bg = px[(y * down + down - 1) * wide + x]; }
 }
 static void draw_board(double now) {
-  int wide = cell * N - 1, high = (wide + 1) / 2, k = cell - 1;
-  u32 line = mix(RED, INK, .24), tint = mix(RED, INK, .15);
-  for (int i = 0; i < wide * high * 2; i++) px[i] = RED;
-  if (my_go()) for (int y = 0; y < k; y++) for (int x = 0; x < k; x++)
-    if (k < 7 || (x && x < k - 1) || (y && y < k - 1)) px[(cursor / N * cell + y) * wide + cursor % N * cell + x] = tint;
-  for (int i = 1; i < N; i++) for (int j = 0; j < wide; j++) px[(i * cell - 1) * wide + j] = px[j * wide + i * cell - 1] = line;
-  for (int s = 0; s < 2; s++) for (int i = 0; i < game.len[s]; i++) {
-    int c = game.at[s][i], won = over && (row_won & BIT(c)), going = !over && s == turn && game.len[s] == KEEP && !i;
-    double beat = won && now - won_at < 1400 ? sin((now - won_at) / 110) : 0, p = (now - born[c]) / 130;
-    stamp(&px[c / N * cell * wide + c % N * cell], wide, s, k, MIN(1, p), over ? won ? 1 - MAX(0, beat) * .25 : .25 : going ? .38 : 1, 1 + beat * .1);
+  int span = cell * N - seam, wide = span * across, high = (span + down - 1) / down, k = cell - seam;
+  u32 line = over && winner ? mix(BASE, LOSS, .8) : mix(BASE, FORE, .3), tint = mix(BASE, YOU, .3);   /* lose, and the board goes red */
+  u32 square = over && winner ? mix(BASE, LOSS, .4) : mix(BASE, FORE, .13);
+  if (!rich) { int dark = FORE > BASE; tint = dark ? RGB(95, 0, 0) : RGB(255, 215, 215); if (over && winner) square = dark ? tint : RGB(255, 175, 175); }   /* the nearest of 256 colours would be muddy */
+  for (int i = 0; i < wide * high * down; i++) px[i] = flat && (i / wide / cell + i % wide / across / cell) % 2 ? square : BASE;
+  if (my_go()) for (int y = 0; y < k; y++) for (int x = 0; x < k * across; x++)
+    if (k < 7 || flat || (x / across && x / across < k - 1) || (y && y < k - 1)) px[(cursor / N * cell + y) * wide + cursor % N * cell * across + x] = tint;
+  for (int i = 1; seam && i < N; i++) {
+    for (int j = 0; j < wide; j++) px[(i * cell - 1) * wide + j] = line;
+    for (int j = 0; j < span * across; j++) px[j / across * wide + (i * cell - 1) * across + j % across] = line;
   }
-  show_pixels(board_y, board_x, wide, high);
-}
-static void pills(int y, int x, int from, int chosen) {
-  char label[16];
-  for (int i = 0; i < 3; i++) {
-    if (from) snprintf(label, sizeof label, " %s ", LEVELS[i].name); else snprintf(label, sizeof label, " %d×%d ", SIZES[i].n, SIZES[i].n);
-    int w = text(y, x, label, i == chosen || RED == CORAL ? INK : mix(RED, WHITE, .8), i == chosen ? WHITE : mix(RED, INK, .12), i == chosen);
-    if (i != chosen) zones[n_zones++] = (Zone){y, x, w, from + i};
-    x += w;
+  for (int letters = 0; letters < 2; letters++) {                  /* shapes first, then letters on top where there's no room for shapes */
+    if (letters) show_pixels(board_y, board_x, wide, high);
+    if (letters != (flat && k < 4)) continue;
+    for (int s = 0; s < 2; s++) for (int i = 0; i < game.len[s]; i++) {
+      int c = game.at[s][i], won = over && (row_won & BIT(c)), going = !over && s == turn && game.len[s] == KEEP && !i;
+      double beat = won && now - won_at < 1400 ? sin((now - won_at) / 110) : 0, p = (now - born[c]) / 130;
+      double alpha = over ? won ? 1 - MAX(0, beat) * .25 : .3 : going ? .38 : 1;
+      if (!letters) { stamp(&px[c / N * cell * wide + c % N * cell * across], wide, s, k, MIN(1, p), alpha, 1 + beat * .1); continue; }
+      static const char *ART[2][2][3] = {{{"\\/", "/\\"}, {"\\  /", " >< ", "/  \\"}}, {{"/\\", "\\/"}, {" __ ", "/  \\", "\\__/"}}};
+      for (int y = 0; y < k; y++) text(board_y + c / N * cell + y, board_x + c % N * cell * across + 1, ART[s][k - 2][y], mix(BASE, s ? FORE : YOU, alpha), NONE, 1);
+    }
   }
 }
-static int fit(int w, int h) { return MIN(w, h * 2 + 1) / N; }
+static void pills(int y, int x, int bots) {
+  char label[40];
+  for (int i = 0, chosen = bots ? level : size; i < (bots ? 3 : BOARDS); i++) {
+    if (bots) snprintf(label, sizeof label, "%s", LEVELS[i].name); else snprintf(label, sizeof label, "%d×%d", SIZES[i].n, SIZES[i].n);
+    int w = text(y, x, label, i == chosen ? YOU : mix(BASE, FORE, .6), NONE, i == chosen);
+    if (i != chosen) zones[n_zones++] = (Zone){y, x - 1, w + 2, bots ? BOARDS + i : i};
+    x += w + 2;
+  }
+}
+static int fit(int w, int h) { return MIN(w / across + seam, h * down + seam) / N; }
 
 static int draw(void) {                                            /* returns how many ms until it needs drawing again, or -1 */
   struct winsize ws; double now = now_ms(); int wait = -1;
@@ -456,49 +480,50 @@ static int draw(void) {                                            /* returns ho
   }
   int lost = over && winner, fading = my_go() && game.len[0] == KEEP, sure = now < leaving, boom = now < nuking;
   if (over && now >= roast_at) new_roast();                        /* it has more to say */
-  RED = lost ? LOSS : CORAL; n_zones = 0;
-  for (int i = 0; i < cols * rows; i++) grid[i] = (Cell){' ', INK, RED, 0, 0};
-  u32 hint = lost ? mix(RED, WHITE, .78) : mix(RED, INK, .72), loud = lost ? WHITE : INK;
+  n_zones = 0;
+  for (int i = 0; i < cols * rows; i++) grid[i] = (Cell){' ', FORE, BASE, 0, 0};
+  u32 hint = mix(BASE, FORE, .6), loud = FORE;
   enum { SIDE = 27 };
   int beside = fit(cols - SIDE - 8, rows - 2), above = cols >= 46 ? fit(cols - 4, rows - 8) : 0;
   cell = MAX(beside, above);
-  int wide = cell * N - 1, high = (wide + 1) / 2;
+  int wide = (cell * N - seam) * across, high = (cell * N - seam + down - 1) / down;
   char say[64], rule[40], under[40], tally[40];
-  snprintf(say, sizeof say, over ? "%s" : " %s ", over ? roast : turn ? "bot’s turn" : "your turn");
+  snprintf(say, sizeof say, "%s", over ? roast : turn ? "bot’s turn" : "your turn");
   snprintf(rule, sizeof rule, "only your last %d stay.", KEEP);
-  snprintf(under, sizeof under, lost ? "bot wins." : over ? "you win!" : turn ? "it’s cooking…" : fading ? "the faded one goes next." : "%d in a row wins.", NEED);
+  snprintf(under, sizeof under, lost ? "bot wins." : over ? "you win!" : turn ? "it’s cooking…" : now - nudged < 2500 ? nudge_old ? "it goes after u play" : "that one’s taken" : fading ? "your faded x vanishes next" : "%d in a row wins.", NEED);
   const char *bye = sure ? "ctrl c again to exit" : "ctrl c twice to exit";
-  u32 say_fg = over || turn ? loud : WHITE, say_bg = over ? NONE : turn ? mix(RED, INK, .12) : INK;   /* solid only when it's on you */
-  if (cell < 4) {
+  u32 say_fg = lost ? LOSS : turn ? loud : YOU;
+  if (cell < (flat ? 2 : 4)) {
     cell = 0;
     centre(rows / 2 - 1, "make this window bigger", loud, NONE, 1);
     if (size && cols > 34) centre(rows / 2, "or press tab for a smaller board", hint, NONE, 0);
   } else if (beside >= above) {                                    /* the usual: big board, with everything else beside it */
-    board_x = (cols - wide - 4 - SIDE) / 2; board_y = (rows - high) / 2; draw_board(now);
+    wide_board = wide; board_x = (cols - wide - 4 - SIDE) / 2; board_y = (rows - high) / 2; draw_board(now);
     const char *keys[] = {over ? "enter run it back" : "enter play", "tab   change board", "b     change bot", "r     start over", boom ? "x again to nuke it all" : "x     nuke history", bye};
     int x = board_x + wide + 4, big = rows >= 36 ? 17 : rows >= 26 ? 11 : 9, big_rows = (big + 1) / 2, left = rows - 11;
     int show_keys = left >= 7; if (show_keys) left -= 7;           /* the mark and the keys only show if they fit */
     int show_mark = left >= big_rows + 1; if (show_mark) left -= big_rows + 1;
     int y = 1 + left / 2;
     if (show_mark) {
-      for (int i = 0; i < big * big_rows * 2; i++) px[i] = RED;
-      stamp(px, big, over ? winner : turn, big, 1, 1, 1.35); show_pixels(y, x, big, big_rows); y += big_rows + 1;
+      if (flat) big = big_rows;
+      for (int i = 0; i < big * across * big_rows * down; i++) px[i] = BASE;
+      stamp(px, big * across, over ? winner : turn, big, 1, 1, 1.35); show_pixels(y, x, big * across, big_rows); y += big_rows + 1;
     }
     snprintf(tally, sizeof tally, "you %d   bot %d", score[0], score[1]);
-    text(y, x, say, say_fg, say_bg, 1); text(y + 1, x, under, hint, NONE, 0); text(y + 2, x, rule, hint, NONE, 0);
-    text(y + 4, x, "board", hint, NONE, 0); pills(y + 4, x + 7, 0, size);
-    text(y + 6, x, "bot", hint, NONE, 0); pills(y + 6, x + 7, 3, level);
+    text(y, x, say, say_fg, NONE, 1); text(y + 1, x, under, hint, NONE, 0); text(y + 2, x, rule, hint, NONE, 0);
+    text(y + 4, x, "board", hint, NONE, 0); pills(y + 4, x + 8, 0);
+    text(y + 6, x, "bot", hint, NONE, 0); pills(y + 6, x + 8, 1);
     text(y + 8, x, "score", hint, NONE, 0); text(y + 8, x + 8, tally, loud, NONE, 1);
     if (show_keys) for (int i = 0; i < 6; i++) {
       int hot = (i == 5 && sure) || (i == 4 && boom);
       text(y + 10 + i, x, keys[i], hot ? loud : hint, NONE, hot);
     }
   } else {                                                         /* a tall, narrow window: board on top, the rest underneath */
-    board_x = (cols - wide) / 2; board_y = 4 + (rows - 8 - high) / 2; draw_board(now);
+    wide_board = wide; board_x = (cols - wide) / 2; board_y = 4 + (rows - 8 - high) / 2; draw_board(now);
     snprintf(tally, sizeof tally, "%s  you %d, bot %d", under, score[0], score[1]);
     char both[96]; snprintf(both, sizeof both, "%d in a row. %s", NEED, rule);
-    centre(1, say, say_fg, say_bg, 1); centre(2, over ? tally : turn || fading ? under : both, hint, NONE, 0);
-    pills(rows - 3, (cols - 33) / 2, 0, size); pills(rows - 3, (cols - 33) / 2 + 18, 3, level);
+    centre(1, say, say_fg, NONE, 1); centre(2, over ? tally : turn || fading ? under : both, hint, NONE, 0);
+    pills(rows - 3, (cols - 36) / 2, 0); pills(rows - 3, (cols - 36) / 2 + 23, 1);
     snprintf(both, sizeof both, "tab board   b bot   x nuke   %s", bye); if (boom) bye = "x again to nuke it all";
     centre(rows - 2, sure || boom || cols < 60 ? bye : both, sure || boom ? loud : hint, NONE, sure || boom);
   }
@@ -510,7 +535,7 @@ static int draw(void) {                                            /* returns ho
     if (x < 0 || x >= (beside >= above ? board_x + wide + 2 : cols) || y < 0 || y >= rows) continue;
     Cell *c = &grid[y * cols + x]; if (c->text) continue;
     if (c->ch == HALF) c->bg = mix(c->fg, c->bg, .5);
-    c->ch = winner ? 'L' : 'x'; c->fg = winner ? WHITE : INK; c->bold = 1;
+    c->ch = winner ? 'L' : 'x'; c->fg = winner ? LOSS : YOU; c->bold = 1;
   }
   if (!alive) n_bits = 0;
 
@@ -518,7 +543,8 @@ static int draw(void) {                                            /* returns ho
   for (int i = 0; i < cols * rows; i++) {
     Cell c = grid[i], *was = &shown[i];
     if (c.ch == HALF && c.fg == c.bg) c.ch = ' ';
-    if (c.ch == ' ') { c.fg = INK; c.bold = 0; }
+    if (c.ch == HALF && c.fg == BASE) { c.ch = LOWER; c.fg = c.bg; c.bg = BASE; }   /* so the empty half is really left empty */
+    if (c.ch == ' ') { c.fg = FORE; c.bold = 0; }
     if (c.ch == was->ch && c.fg == was->fg && c.bg == was->bg && c.bold == was->bold) continue;
     *was = c;
     if (at != i || i % cols == 0) emit(t, (size_t)snprintf(t, sizeof t, "\x1b[%d;%dH", i / cols + 1, i % cols + 1));
@@ -540,17 +566,18 @@ static int draw(void) {                                            /* returns ho
   if (moving) wait = 16;
   else if (over) wait = (int)(roast_at - now) + 1;
   if (sure) { int w = (int)(leaving - now) + 1; if (wait < 0 || w < wait) wait = w; }
+  if (now - nudged < 2500) { int w = (int)(nudged + 2500 - now) + 1; if (wait < 0 || w < wait) wait = w; }
   if (boom) { int w = (int)(nuking - now) + 1; if (wait < 0 || w < wait) wait = w; }
   if (reply >= 0) { int w = MAX(0, (int)(asked_at + 180 - now) + 1); if (wait < 0 || w < wait) wait = w; }
   return wait;
 }
 
 /* ---------- coming and going: always hand the terminal back as it was ---------- */
-static struct termios before; static int up;
+static struct termios before; static int up, answered;
 static void put(const char *s) { emit(s, strlen(s)); flush(); }
 static void start(void) {
   struct termios raw = before; cfmakeraw(&raw); tcsetattr(0, TCSAFLUSH, &raw); up = 1; cols = 0;
-  put("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1003h\x1b[?1006h");
+  put("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1003h\x1b[?1006h\x1b]11;?\x1b\\\x1b[c");                      /* the last two: what's your background? and one every terminal answers */
 }
 static void stop(void) { if (!up) return; up = 0; used = 0; put("\x1b[?1006l\x1b[?1003l\x1b[?7h\x1b[0m\x1b[?25h\x1b[?1049l"); tcsetattr(0, TCSAFLUSH, &before); }
 static void quit(int status) {
@@ -565,11 +592,11 @@ static void move(int dx, int dy) { cursor = (cursor / N + dy + N) % N * N + (cur
 static void mouse(int button, int x, int y, int down) {
   if (button & 64) return;                                         /* scrolling */
   int c = -1;
-  if (cell && x >= board_x && y >= board_y) { int cx = (x - board_x) / cell, cy = (y - board_y) * 2 / cell; if (cx < N && cy < N) c = cy * N + cx; }
+  if (cell && x >= board_x && y >= board_y) { int cx = (x - board_x) / across / cell, cy = (y - board_y) * down / cell; if (cx < N && cy < N) c = cy * N + cx; }
   if (button & 32) { if (c >= 0 && my_go()) cursor = c; return; }
   if (!down || button & 3) return;
   for (int i = 0; i < n_zones; i++) if (zones[i].y == y && x >= zones[i].x && x < zones[i].x + zones[i].w) {
-    if (zones[i].pick < 3) set_size(zones[i].pick); else set_level(zones[i].pick - 3);
+    if (zones[i].pick < BOARDS) set_size(zones[i].pick); else set_level(zones[i].pick - BOARDS);
     return;
   }
   if (c < 0) return;
@@ -585,7 +612,7 @@ static void key(int k) {
     case 'l': move(1, 0); break;
     case 'h': move(-1, 0); break;
     case '\r': case '\n': case ' ': if (over) { if (now_ms() - won_at > 350) again(); } else if (my_go() && cell) play(cursor); break;
-    case '\t': set_size((size + 1) % 3); break;
+    case '\t': set_size((size + 1) % BOARDS); break;
     case 'b': case 'B': set_level((level + 1) % 3); break;
     case 'x': case 'X': if (now_ms() < nuking) { nuke(); nuking = 0; } else nuking = now_ms() + 2500; return;
     case 'r': case 'R': if (over) again(); else fresh(1); break;
@@ -599,6 +626,14 @@ static void typed(void) {
   while (i < n) {
     if (in[i] != 27) { key(in[i++]); continue; }
     if (i + 1 == n) break;
+    if (in[i + 1] == ']') {                                        /* the terminal telling us its background */
+      int e = i + 2; while (e < n && in[e] != 7 && in[e] != 27) e++;
+      if (e == n || (in[e] == 27 && e + 1 == n)) { if (n - i > 64) i = n; break; }
+      char t[48]; int w = MIN(e - i - 2, 47); unsigned c[3]; memcpy(t, in + i + 2, (size_t)w); t[w] = 0;
+      char *v = strstr(t, "rgb");
+      if (v && (v = strchr(v, ':')) && sscanf(v, ":%2x%*[0-9a-fA-F]/%2x%*[0-9a-fA-F]/%2x", &c[0], &c[1], &c[2]) == 3) { colours(RGB(c[0], c[1], c[2])); cols = 0; }
+      i = e + (in[e] == 27 ? 2 : 1); continue;
+    }
     if (in[i + 1] != '[' && in[i + 1] != 'O') { i++; continue; }
     int e = i + 2; while (e < n && (in[e] < '@' || in[e] > '~')) e++;
     if (e == n) { if (n - i > 64) i = n; break; }                  /* the rest of it is still on its way */
@@ -608,6 +643,7 @@ static void typed(void) {
       char t[32]; int w = MIN(e - i - 3, 31); memcpy(t, in + i + 3, (size_t)w); t[w] = 0;
       if (sscanf(t, "%d;%d;%d", &b, &x, &y) == 3) mouse(b, x - 1, y - 1, in[e] == 'M');
     }
+    else if (in[e] == 'c') answered = 1;
     i = e + 1;
   }
   memmove(in, in + i, (size_t)(n -= i));
@@ -617,11 +653,11 @@ int main(int argc, char **argv) {
   load(1);
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i]; int ok = 0;
-    for (int k = 0; k < 3; k++) {
-      char x[8]; snprintf(x, sizeof x, "%dx%d", SIZES[k].n, SIZES[k].n);
+    for (int k = 0; k < BOARDS; k++) {
+      char x[16]; snprintf(x, sizeof x, "%dx%d", SIZES[k].n, SIZES[k].n);
       if ((a[0] == x[0] && !a[1]) || !strcasecmp(a, x)) size = k, ok = 1;
-      if (!strcasecmp(a, LEVELS[k].name)) level = k, ok = 1;
     }
+    for (int k = 0; k < 3; k++) if (!strcasecmp(a, LEVELS[k].name)) level = k, ok = 1;
     if (ok) continue;
     if (!strcmp(a, "reset")) { nuke(); puts("history nuked. fresh start."); return 0; }
     if (!strcmp(a, "-h") || !strcmp(a, "--help") || !strcmp(a, "help")) { fputs(HELP, stdout); return 0; }
@@ -629,13 +665,20 @@ int main(int argc, char **argv) {
   }
   if (!isatty(0) || !isatty(1) || tcgetattr(0, &before)) { fputs("xoxo needs a real terminal window to play in.\n", stderr); return 1; }
   const char *ct = getenv("COLORTERM"), *tp = getenv("TERM_PROGRAM"), *tm = getenv("TERM");
+  if (tp && !strcmp(tp, "Apple_Terminal")) { flat = 1; across = 2; down = 1; seam = 0; }
   rich = (ct && (strstr(ct, "truecolor") || strstr(ct, "24bit"))) || (tp && (!strcmp(tp, "iTerm.app") || !strcmp(tp, "WezTerm") || !strcmp(tp, "ghostty") || !strcmp(tp, "vscode")))
     || (tm && (strstr(tm, "kitty") || strstr(tm, "ghostty") || strstr(tm, "direct")));
   struct timespec t; clock_gettime(CLOCK_REALTIME, &t); seed ^= (u64)t.tv_nsec << 20 ^ (u64)t.tv_sec ^ (u64)getpid() << 40; rnd();
   if (pipe(pipes)) { perror("xoxo"); return 1; }
   struct sigaction act = {.sa_handler = on_signal}; sigemptyset(&act.sa_mask);
   int catch[] = {SIGWINCH, SIGTERM, SIGHUP, SIGINT}; for (int i = 0; i < 4; i++) sigaction(catch[i], &act, 0);
-  start(); fresh(0);
+  const char *fb = getenv("COLORFGBG"), *last = fb ? strrchr(fb, ';') : 0;   /* a first guess, in case the terminal won't say */
+  colours(last && (!strcmp(last, ";15") || !strcmp(last, ";7")) ? RGB(255, 255, 255) : 0);
+  set_board(size); start();
+  for (double until = now_ms() + 200, left; !answered && (left = until - now_ms()) > 0;) {
+    struct pollfd in = {.fd = 0, .events = POLLIN}; if (poll(&in, 1, (int)left + 1) > 0) typed();
+  }
+  fresh(0);
 
   for (struct pollfd on[2] = {{.fd = 0, .events = POLLIN}, {.fd = pipes[0], .events = POLLIN}};;) {
     int n = poll(on, 2, draw());                                   /* asleep, using nothing, until there is something to do */

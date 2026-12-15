@@ -10,16 +10,21 @@ noughts and crosses against a bot, in your terminal. you only keep your last few
 xoxo
 ```
 
-pick a board (`4`, `6` or `8`) and a bot (`low`, `med` or `mad`):
+pick a board (`3`, `4`, `6` or `8`) and a bot (`low`, `med` or `mad`):
 
 ```bash
 xoxo 8 mad
 ```
 
+it draws on your terminal's own background, light or dark.
+
 arrow keys or the mouse to move, enter to play, ctrl c twice to exit. it will talk trash if you lose.
+
+once you have all your marks down, your oldest one fades. it still holds its square, then vanishes when you place the next one.
 
 | board | to win | marks you keep |
 | --- | --- | --- |
+| 3×3 | 3 in a row | 3 |
 | 4×4 | 4 in a row | 6 |
 | 6×6 | 5 in a row | 8 |
 | 8×8 | 5 in a row | 10 |
