@@ -92,6 +92,7 @@ static double chance(void) { return (double)(rnd() >> 11) / 9007199254740992.0; 
 /* ---------- the rules ---------- */
 typedef struct { u64 on[2]; uint8_t at[2][32], len[2]; } Game;    /* at: each side's squares, oldest first */
 static int draws;
+static unsigned seen_bg = 1u << 24;                                /* the background the terminal gave last time. 1 << 24: none yet */
 static int N, NEED, KEEP, AREA, LINES, THRU[64];
 static u64 LINE[128], THROUGH[64][24], NEAR[64];
 
@@ -239,7 +240,8 @@ static int search(const Game *g, int s, int depth, int ply, int lo, int hi) {   
   *m = (Memo){key, best, (int8_t)MAX(depth, 0), best >= hi ? 1 : best <= from ? 2 : 3, (uint8_t)pick};
   return best;
 }
-static void wake_bot(void) { memset(memo, 0, sizeof memo); if (!ZOB[0][0][0]) for (u64 *z = &ZOB[0][0][0], *end = z + sizeof ZOB / 8; z < end; z++) *z = rnd(); }
+static void wake_bot(void) { static int used; if (used) memset(memo, 0, sizeof memo); used = 1;   /* it starts out empty */
+  if (!ZOB[0][0][0]) for (u64 *z = &ZOB[0][0][0], *end = z + sizeof ZOB / 8; z < end; z++) *z = rnd(); }
 static int saw;                                                    /* how deep the last search got */
 static int choose(const Game *g, int s, int level) {
   u64 all = g->on[0] | g->on[1], now = winners(g, s);
@@ -294,18 +296,19 @@ static const char *settings_path(const char *end) {
   snprintf(path, sizeof path, "%s/.xoxo%s", home && *home ? home : ".", end); return path;
 }
 static void load(void) {
-  char line[128] = ""; int b = 0, l = -1, d = 0; FILE *f = fopen(settings_path(""), "r"); if (!f) return;
-  if (fgets(line, sizeof line, f) && (sscanf(line, "board %d level %d draws %d", &b, &l, &d) == 3 || sscanf(line, "you %*d bot %*d board %d level %d", &b, &l) == 2)) {
+  char line[128] = ""; int b = 0, l = -1, d = 0; unsigned bg = 1u << 24; FILE *f = fopen(settings_path(""), "r"); if (!f) return;
+  if (fgets(line, sizeof line, f) && (sscanf(line, "board %d level %d draws %d bg %x", &b, &l, &d, &bg) >= 3 || sscanf(line, "you %*d bot %*d board %d level %d", &b, &l) == 2)) {
     for (int i = 0; i < BOARDS; i++) if (SIZES[i].n == b) size = i;
     if (l >= 0 && l < 3) level = l;
-    draws = d == 1;
+    draws = d == 1; if (bg < 1u << 24) seen_bg = bg;
   }
   fclose(f);
 }
 static void save(void) {                                           /* written beside it, then swapped in, so it can't be left half done */
   char tmp[1024]; snprintf(tmp, sizeof tmp, "%s", settings_path(".tmp"));
   FILE *f = fopen(tmp, "w"); if (!f) return;
-  int ok = fprintf(f, "board %d level %d draws %d\n", SIZES[size].n, level, draws) > 0;
+  int ok = (seen_bg < 1u << 24 ? fprintf(f, "board %d level %d draws %d bg %06x\n", SIZES[size].n, level, draws, seen_bg)
+                                : fprintf(f, "board %d level %d draws %d\n", SIZES[size].n, level, draws)) > 0;
   if (fclose(f) || !ok || rename(tmp, settings_path(""))) remove(tmp);
 }
 
@@ -576,11 +579,11 @@ static int draw(void) {                                            /* returns ho
 }
 
 /* ---------- coming and going: always hand the terminal back as it was ---------- */
-static struct termios before; static int up, answered;
+static struct termios before; static int up;
 static void put(const char *s) { emit(s, strlen(s)); flush(); }
 static void start(void) {
   struct termios raw = before; cfmakeraw(&raw); tcsetattr(0, TCSAFLUSH, &raw); up = 1; cols = 0;
-  put("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b]11;?\x1b\\\x1b[c");                      /* the last two: what's your background? and one every terminal answers */
+  put("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b]11;?\x1b\\");                              /* the last one asks for its background. the board is drawn straight away, then again if the answer changes anything */
 }
 static void stop(void) { if (!up) return; up = 0; used = 0; put("\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[?7h\x1b[0m\x1b[?25h\x1b[?1049l"); tcsetattr(0, TCSAFLUSH, &before); }
 static void quit(int status) {
@@ -634,7 +637,7 @@ static void typed(void) {
       if (e == n || (in[e] == 27 && e + 1 == n)) { if (n - i > 64) i = n; break; }
       char t[48]; int w = MIN(e - i - 2, 47); unsigned c[3]; memcpy(t, in + i + 2, (size_t)w); t[w] = 0;
       char *v = strstr(t, "rgb");
-      if (v && (v = strchr(v, ':')) && sscanf(v, ":%2x%*[0-9a-fA-F]/%2x%*[0-9a-fA-F]/%2x", &c[0], &c[1], &c[2]) == 3) { colours(RGB(c[0], c[1], c[2])); cols = 0; }
+      if (v && (v = strchr(v, ':')) && sscanf(v, ":%2x%*[0-9a-fA-F]/%2x%*[0-9a-fA-F]/%2x", &c[0], &c[1], &c[2]) == 3) { u32 bg = RGB(c[0], c[1], c[2]); if (bg != BASE) { colours(bg); cols = 0; } if (bg != seen_bg) { seen_bg = bg; save(); } }
       i = e + (in[e] == 27 ? 2 : 1); continue;
     }
     if (in[i + 1] != '[' && in[i + 1] != 'O') { i++; continue; }
@@ -646,7 +649,6 @@ static void typed(void) {
       char t[32]; int w = MIN(e - i - 3, 31); memcpy(t, in + i + 3, (size_t)w); t[w] = 0;
       if (sscanf(t, "%d;%d;%d", &b, &x, &y) == 3) mouse(b, x - 1, y - 1, in[e] == 'M');
     }
-    else if (in[e] == 'c') answered = 1;
     else if (in[e] == 'O' && e == i + 2 && in[i + 1] == '[' && showing == 1) showing = 0;   /* you switched to another window */
     i = e + 1;
   }
@@ -676,12 +678,9 @@ int main(int argc, char **argv) {
   if (pipe(pipes)) { perror("xoxo"); return 1; }
   struct sigaction act = {.sa_handler = on_signal}; sigemptyset(&act.sa_mask);
   int catch[] = {SIGWINCH, SIGTERM, SIGHUP, SIGINT}; for (int i = 0; i < 4; i++) sigaction(catch[i], &act, 0);
-  const char *fb = getenv("COLORFGBG"), *last = fb ? strrchr(fb, ';') : 0;   /* a first guess, in case the terminal won't say */
-  colours(last && (!strcmp(last, ";15") || !strcmp(last, ";7")) ? RGB(255, 255, 255) : 0);
+  const char *fb = getenv("COLORFGBG"), *last = fb ? strrchr(fb, ';') : 0;   /* until the terminal says, go with what it said last time */
+  colours(seen_bg < 1u << 24 ? seen_bg : last && (!strcmp(last, ";15") || !strcmp(last, ";7")) ? RGB(255, 255, 255) : 0);
   set_board(size); start();
-  for (double until = now_ms() + 200, left; !answered && (left = until - now_ms()) > 0;) {
-    struct pollfd in = {.fd = 0, .events = POLLIN}; if (poll(&in, 1, (int)left + 1) > 0) typed();
-  }
   fresh(0);
 
   for (struct pollfd on[2] = {{.fd = 0, .events = POLLIN}, {.fd = pipes[0], .events = POLLIN}};;) {
